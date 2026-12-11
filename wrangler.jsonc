@@ -1,0 +1,9 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "solat",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "rules": [{ "type": "Text", "globs": ["**/*.html", "**/*.css", "**/*.txt"], "fallthrough": true }],
+  "routes": [{ "pattern": "solat.listedin.org", "custom_domain": true }],
+  "observability": { "enabled": true }
+}

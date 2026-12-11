@@ -1,0 +1,356 @@
+/* Solat v1.0 – app logic (no frameworks, no tracking). */
+(function () {
+  "use strict";
+  const { R, PRAYERS, STEPS, SUNAT, AZAN, IQAMAH } = window.SOLAT;
+  const $ = (s, el = document) => el.querySelector(s);
+  const app = $("#app");
+
+  /* ---------- settings ---------- */
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem("solat_" + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+    set(k, v) { try { localStorage.setItem("solat_" + k, JSON.stringify(v)); } catch {} },
+  };
+  const S = { tr: store.get("tr", true), en: store.get("en", true), size: store.get("size", 1), surah: store.get("surah", "ikhlas") };
+  function applySettings() {
+    document.body.classList.toggle("no-tr", !S.tr);
+    document.body.classList.toggle("no-en", !S.en);
+    document.body.dataset.size = S.size;
+    $("#tTr").setAttribute("aria-pressed", S.tr);
+    $("#tEn").setAttribute("aria-pressed", S.en);
+  }
+  $("#tTr").onclick = () => { S.tr = !S.tr; store.set("tr", S.tr); applySettings(); };
+  $("#tEn").onclick = () => { S.en = !S.en; store.set("en", S.en); applySettings(); };
+  $("#tSize").onclick = () => { S.size = (S.size + 1) % 3; store.set("size", S.size); applySettings(); };
+
+  /* ---------- building blocks ---------- */
+  const tagHtml = (t) => t ? `<span class="tag ${t.toLowerCase()}">${t}</span>` : "";
+  function rec(x, extra = {}) {
+    const r = typeof x === "string" ? R[x] : x;
+    const rep = extra.rep || r.rep;
+    return `<article class="rec">
+      <header><h4>${extra.title || r.t || ""}</h4><div class="chips">${rep ? `<span class="tag rep">×${rep}</span>` : ""}${tagHtml(extra.tag ?? r.tag)}</div></header>
+      <p class="ar" lang="ar" dir="rtl">${r.ar}</p>
+      <p class="tr">${r.tr}</p>
+      <p class="en">${r.en}</p>
+      ${r.note || extra.note ? `<p class="note">💡 ${extra.note || r.note}</p>` : ""}
+    </article>`;
+  }
+  const page = (title, sub, body, opt) => `
+    <div class="top"><a class="back" href="#/">← Home</a></div>
+    <h2 class="ptitle">${title}${opt ? ` <span class="tag opt">Optional</span>` : ""}</h2>
+    ${sub ? `<p class="psub">${sub}</p>` : ""}
+    ${body}`;
+  const seg = (name, opts, val) => `<div class="seg" role="group" data-seg="${name}">${opts.map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${v === val}">${l}</button>`).join("")}</div>`;
+  function bindSeg(root, name, cb) {
+    root.querySelectorAll(`[data-seg="${name}"] button`).forEach(b => b.onclick = () => cb(b.dataset.v));
+  }
+  const words = { 1: "one", 2: "two", 3: "three", 4: "four" };
+
+  /* ---------- niat makers ---------- */
+  function niatFardhu(p, role = "alone", qadha = false) {
+    const ar = `أُصَلِّي فَرْضَ ${p.ar} ${p.rk} ${qadha ? "قَضَاءً" : "أَدَاءً"}${role === "makmum" ? " مَأْمُومًا" : role === "imam" ? " إِمَامًا" : ""} لِلَّهِ تَعَالَى`;
+    const tr = `Usolli ${p.tr} ${p.rkt} ${qadha ? "qadha'an" : "ada'an"}${role === "makmum" ? " ma'muman" : role === "imam" ? " imaman" : ""} lillahi ta'ala`;
+    const en = `I intend to pray the obligatory ${p.name} prayer, ${words[p.n]} rakaat, ${qadha ? "as a make-up (qadha)" : "on time"}${role === "makmum" ? ", following the imam (makmum)" : role === "imam" ? ", as the imam" : ""}, for Allah Ta'ala.`;
+    return { t: `Niat solat ${p.name}`, ar, tr, en };
+  }
+  function niatJamak(P, Q, type, qasar) {
+    const short = qasar && P.n === 4;
+    const ma = Q.tr.replace(/^fardha/, "ma'a");
+    const ar = `أُصَلِّي فَرْضَ ${P.ar} ${short ? "رَكْعَتَيْنِ" : P.rk}${short ? " قَصْرًا" : ""}${type === "taqdim" ? ` جَمْعَ تَقْدِيمٍ مَعَ ${Q.ar}` : type === "takhir" ? ` جَمْعَ تَأْخِيرٍ مَعَ ${Q.ar}` : ""} لِلَّهِ تَعَالَى`;
+    const tr = `Usolli ${P.tr} ${short ? "rak'ataini" : P.rkt}${short ? " qasran" : ""}${type === "taqdim" ? ` jam'a taqdimin ${ma}` : type === "takhir" ? ` jam'a ta'khirin ${ma}` : ""} lillahi ta'ala`;
+    const en = `I intend to pray the obligatory ${P.name}, ${words[short ? 2 : P.n]} rakaat${short ? ", shortened (qasar)" : ""}${type === "taqdim" ? `, combined early (jamak taqdim) with ${Q.name}` : type === "takhir" ? `, combined late (jamak takhir) with ${Q.name}` : ""}, for Allah Ta'ala.`;
+    return { t: `Niat ${P.name}`, ar, tr, en };
+  }
+  const byId = id => PRAYERS.find(p => p.id === id);
+
+  /* ---------- pages ---------- */
+  const TILES = [
+    ["basics", "📋", "Basics", "The 5 prayers, rules & rukun"],
+    ["wudhu", "💧", "Wudhu", "Ablution, step by step"],
+    ["niat", "🤍", "Niat Solat", "5 fardhu prayers + Jumaat"],
+    ["solat", "🕌", "How to Pray", "Maghrib, step by step"],
+    ["bacaan", "📖", "Bacaan", "Every recitation in the prayer"],
+    ["doa", "📿", "Doa selepas solat", "Zikir & doa, with counter"],
+    ["jumaat", "🗓️", "Solat Jumaat", "Friday prayer"],
+  ];
+  const OPT = [
+    ["azan", "📢", "Azan & Iqamah", "Words, replies & doa"],
+    ["sunat", "⭐", "Solat Sunat", "Niat for sunat prayers"],
+    ["jenazah", "🕊️", "Solat Jenazah", "Funeral prayer"],
+    ["jamak", "🧳", "Jamak & Qasar", "Prayers when travelling"],
+  ];
+  const tile = ([id, ic, t, d]) => `<a class="tile" href="#/${id}"><span class="ic">${ic}</span><span><b>${t}</b><small>${d}</small></span></a>`;
+
+  function home() {
+    app.innerHTML = `
+      <section class="hello">
+        <p class="bis" lang="ar" dir="rtl">بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ</p>
+        <h2>Learn to pray, one step at a time</h2>
+        <p>Arabic with easy transliteration and the meaning in English. Tap a card to start.</p>
+        <a class="cta" href="#/solat">▶ Start: How to Pray (Maghrib)</a>
+      </section>
+      <h3 class="sec">Essentials</h3><div class="tiles">${TILES.map(tile).join("")}</div>
+      <h3 class="sec">Optional</h3><div class="tiles">${OPT.map(tile).join("")}</div>`;
+  }
+
+  function basics() {
+    app.innerHTML = page("Basics", "What every Muslim needs to know before starting.", `
+      <div class="card"><h3>The 5 daily prayers</h3>
+        <div class="tbl"><table><thead><tr><th>Prayer</th><th>Rakaat</th><th>Time</th><th>Read aloud?</th></tr></thead><tbody>
+        ${PRAYERS.map(p => `<tr><td><b>${p.name}</b></td><td class="c">${p.n}</td><td>${p.time}</td><td>${p.loud}${p.extra ? `<div class="note">${p.extra}</div>` : ""}</td></tr>`).join("")}
+        </tbody></table></div>
+        <p class="note">\"Aloud\" applies to the imam or someone praying alone. Women read softly if non-mahram men can hear. Makmum listen to the imam.</p>
+      </div>
+      <div class="card"><h3>Before you pray (syarat sah)</h3><ul class="list">
+        <li>You are a Muslim and old enough to understand (mumaiyiz).</li>
+        <li>You are clean from hadath: you have <a href="#/wudhu">wudhu</a> (and mandi wajib if needed).</li>
+        <li>Your body, clothes and prayer place are clean from najis.</li>
+        <li>Your aurat is covered. Men: navel to knee. Women: the whole body except face and palms.</li>
+        <li>You face the qiblat.</li>
+        <li>It is the right time for that prayer.</li></ul></div>
+      <div class="card"><h3>The 13 rukun (pillars) of solat</h3><p class="note">Miss one of these and the prayer is not valid. Sunat parts are rewarded but not compulsory.</p><ol class="list">
+        <li>Niat (intention)</li><li>Standing, if able (qiyam)</li><li>Takbiratul Ihram</li><li>Reading Al-Fatihah in every rakaat</li>
+        <li>Ruku' with tama'ninah (being still)</li><li>I'tidal with tama'ninah</li><li>Sujud twice with tama'ninah</li>
+        <li>Sitting between the two sujud with tama'ninah</li><li>Sitting for the final tahiyyat</li><li>Reading the final tahiyyat</li>
+        <li>Selawat on the Prophet in the final tahiyyat</li><li>The first salam</li><li>Tertib: doing everything in order</li></ol></div>
+      <div class="card"><h3>Things that break the prayer</h3><ul class="list">
+        <li>Talking on purpose, eating or drinking.</li><li>Many unnecessary movements (e.g. three big movements in a row).</li>
+        <li>Losing your wudhu.</li><li>Laughing out loud.</li><li>Turning your chest away from the qiblat.</li>
+        <li>Your aurat becoming uncovered and not covered straight away.</li><li>Leaving out a rukun on purpose.</li></ul></div>
+      <div class="card"><h3>How the other prayers differ from Maghrib</h3><ul class="list">
+        <li><b>Subuh (2):</b> after the 2nd rakaat's sujud, go straight to the final tahiyyat. Doa Qunut in i'tidal of the 2nd rakaat.</li>
+        <li><b>Zohor & Asar (4):</b> all read quietly. First tahiyyat after rakaat 2; rakaat 3 and 4 have Al-Fatihah only.</li>
+        <li><b>Isyak (4):</b> like Zohor, but rakaat 1 and 2 are read aloud.</li>
+        <li><b>Jumaat (2):</b> in congregation after the khutbah, read aloud. See <a href="#/jumaat">Solat Jumaat</a>.</li></ul></div>`);
+  }
+
+  function wudhu() {
+    const st = [
+      ["Say Bismillah and wash both hands to the wrists", "Sunat", ["bismillah"], 3],
+      ["Rinse your mouth", "Sunat", [], 3],
+      ["Rinse your nose: sniff water in gently and blow it out", "Sunat", [], 3],
+      ["Wash your whole face, with niat", "Fardhu", ["niatWudhu"], 3, "Face = from the hairline to the chin, and from ear to ear."],
+      ["Wash both arms up to and including the elbows – right, then left", "Fardhu", [], 3],
+      ["Wipe your head with wet hands", "Fardhu", [], 3, "Wiping a part of the head is fardhu; wiping the whole head is sunat."],
+      ["Wipe both ears, inside and out", "Sunat", [], 3],
+      ["Wash both feet up to and including the ankles – right, then left", "Fardhu", [], 3, "Make sure water gets between your toes."],
+      ["Face the qiblat, raise your hands and read the doa", "Sunat", ["doaWudhu"], 0],
+    ];
+    app.innerHTML = page("Wudhu (ablution)", "You need wudhu before every prayer. Do each part in order (tertib).", `
+      <ol class="steps">${st.map(([t, tag, ks, n, note], i) => `<li class="step"><div class="num">${i + 1}</div><div class="body">
+        <h3>${t} ${tagHtml(tag)} ${n ? `<span class="tag rep">×${n}</span>` : ""}</h3>
+        ${note ? `<p class="note">${note}</p>` : ""}${ks.map(k => rec(k)).join("")}</div></li>`).join("")}</ol>
+      <div class="card"><h3>The 6 fardhu of wudhu</h3><ol class="list"><li>Niat</li><li>Washing the face</li><li>Washing both arms to the elbows</li><li>Wiping part of the head</li><li>Washing both feet to the ankles</li><li>Tertib (in order)</li></ol>
+        <p class="note">Water must touch the skin: remove anything that blocks it, such as nail polish or thick paint.</p></div>
+      <div class="card"><h3>Things that break wudhu</h3><ul class="list">
+        <li>Anything coming out of the front or back passage (urine, wind, etc.).</li>
+        <li>Deep sleep, unless sitting firmly in place.</li><li>Losing your senses (fainting, being unconscious).</li>
+        <li>Skin-to-skin touch between an adult man and woman who are not mahram (Shafi'i).</li>
+        <li>Touching the private parts with the palm or inner fingers.</li></ul></div>`);
+  }
+
+  function niat() {
+    let role = "alone", qadha = false;
+    const draw = () => {
+      $("#niats").innerHTML = PRAYERS.filter(p => !p.jumaat).map(p => rec(niatFardhu(p, role, qadha), { tag: "Rukun" })).join("") +
+        rec(niatFardhu(byId("jumaat"), role === "imam" ? "imam" : "makmum", false), { tag: "Rukun", note: "Jumaat is always prayed in congregation. If you miss it, pray Zohor (4 rakaat) instead." });
+      app.querySelectorAll("[data-seg] button").forEach(b => b.setAttribute("aria-pressed", b.dataset.v === ({ role, when: qadha ? "q" : "a" })[b.parentNode.dataset.seg]));
+    };
+    app.innerHTML = page("Niat Solat", "Niat is in the heart, made with Takbiratul Ihram. Saying it with your lips just before (lafaz) helps you focus and is sunat in the Shafi'i school.", `
+      <div class="ctrl"><div><label>I am praying</label>${seg("role", [["alone", "Alone"], ["imam", "As imam"], ["makmum", "Behind an imam"]], role)}</div>
+      <div><label>Timing</label>${seg("when", [["a", "On time (ada')"], ["q", "Make-up (qadha')"]], "a")}</div></div>
+      <div id="niats"></div>`);
+    bindSeg(app, "role", v => { role = v; draw(); });
+    bindSeg(app, "when", v => { qadha = v === "q"; draw(); });
+    draw();
+  }
+
+  function solat() {
+    let i = Math.min(store.get("step", 0), STEPS.length - 1), all = false;
+    const surahs = [["ikhlas", "Al-Ikhlas"], ["kauthar", "Al-Kauthar"], ["asr", "Al-'Asr"], ["falaq", "Al-Falaq"], ["nas", "An-Nas"]];
+    const stepHtml = (s, n) => `
+      <div class="stepcard">
+        <div class="meta">${s.r ? `<span class="rk">Rakaat ${s.r} of 3</span>` : `<span class="rk">${n === 0 ? "Before" : "After"}</span>`}${tagHtml(s.tag)}${s.loud ? `<span class="tag loud">🔊 Aloud</span>` : ""}</div>
+        <h3><span class="sn">${n + 1}</span>${s.t}</h3>
+        <ul class="list">${s.d.map(x => `<li>${x}</li>`).join("")}</ul>
+        ${s.niat ? rec(niatFardhu(byId(s.niat)), { tag: "Rukun" }) : ""}
+        ${(s.k || []).map(k => rec(k)).join("")}
+        ${s.surah ? `<div class="surahs"><label>Choose a surah</label>${seg("surah", surahs, S.surah)}</div>${rec(S.surah)}` : ""}
+      </div>`;
+    const draw = () => {
+      store.set("step", i);
+      const s = STEPS[i];
+      const dots = [1, 2, 3].map(r => `<span class="dot ${s.r === r ? "on" : s.r > r || (s.r === 0 && i > 0) ? "done" : ""}">${r}</span>`).join("");
+      app.innerHTML = page("How to Pray: Maghrib", "Maghrib has 3 rakaat. Follow each step, then tap Next. Other prayers follow the same moves – see Basics for the differences.", `
+        <div class="viewbar">${seg("view", [["one", "Step by step"], ["all", "All steps"]], all ? "all" : "one")}</div>
+        ${all ? STEPS.map(stepHtml).join("") : `
+          <div class="progress"><div class="bar"><span style="width:${((i + 1) / STEPS.length) * 100}%"></span></div><div class="dots">${dots}</div><small>Step ${i + 1} of ${STEPS.length}</small></div>
+          ${stepHtml(s, i)}
+          <div class="nav"><button class="btn ghost" id="prev" ${i === 0 ? "disabled" : ""}>← Back</button>
+          ${i < STEPS.length - 1 ? `<button class="btn" id="next">Next →</button>` : `<a class="btn" href="#/doa">Doa selepas solat →</a>`}</div>
+          ${i === STEPS.length - 1 ? `<p class="center"><button class="link" id="restart">↺ Start again</button></p>` : ""}`}`);
+      bindSeg(app, "view", v => { all = v === "all"; draw(); });
+      bindSeg(app, "surah", v => { S.surah = v; store.set("surah", v); draw(); });
+      const p = $("#prev"), nx = $("#next"), rs = $("#restart");
+      if (p) p.onclick = () => { i--; draw(); scrollTo(0, 0); };
+      if (nx) nx.onclick = () => { i++; draw(); scrollTo(0, 0); };
+      if (rs) rs.onclick = () => { i = 0; draw(); scrollTo(0, 0); };
+    };
+    draw();
+    keyNav = (e) => { if (all) return; if (e.key === "ArrowRight" && i < STEPS.length - 1) { i++; draw(); } if (e.key === "ArrowLeft" && i > 0) { i--; draw(); } };
+  }
+
+  function bacaan() {
+    const groups = [
+      ["Opening", ["takbir", "iftitah", "taawwuz"]],
+      ["Standing (qiyam)", ["fatihah", "amin"]],
+      ["Short surahs (choose one)", ["ikhlas", "kauthar", "asr", "falaq", "nas"]],
+      ["Ruku' and i'tidal", ["ruku", "samiallah", "itidal"]],
+      ["Sujud and sitting", ["sujud", "duduk"]],
+      ["Tahiyyat", ["tahiyyat", "selawatAwal", "selawatIbrahim", "doaAkhir"]],
+      ["Ending", ["salam"]],
+      ["Subuh only", ["qunut"]],
+    ];
+    app.innerHTML = page("Bacaan dalam Solat", "Every recitation in the prayer, in order, with its meaning.", `
+      <nav class="jump">${groups.map(([g], n) => `<a href="#g${n}" data-jump>${g}</a>`).join("")}</nav>
+      ${groups.map(([g, ks], n) => `<h3 class="sec" id="g${n}">${g}</h3>${ks.map(k => rec(k)).join("")}`).join("")}`);
+    app.querySelectorAll("[data-jump]").forEach(a => a.onclick = e => { e.preventDefault(); $(a.getAttribute("href")).scrollIntoView({ behavior: "smooth" }); });
+  }
+
+  function doa() {
+    const seq = [["subhanallah", 33], ["alhamdulillah", 33], ["allahuakbar", 33], ["tahlil", 1]];
+    let c = 0;
+    const phase = () => { let n = c; for (const [k, m] of seq) { if (n < m) return [k, n, m]; n -= m; } return null; };
+    app.innerHTML = page("Doa selepas solat", "A simple set of zikir and doa to read after salam, while still sitting.", `
+      ${rec("istighfar")}${rec("antasSalam")}${rec("kursi")}
+      <div class="counter card"><h3>Tasbih counter</h3><p class="note">33 × Subhanallah, 33 × Alhamdulillah, 33 × Allahu akbar, then the last line to make 100.</p>
+        <button class="tap" id="tap" aria-live="polite"></button><button class="link" id="reset">↺ Reset</button></div>
+      ${rec("subhanallah")}${rec("alhamdulillah")}${rec("allahuakbar")}${rec("tahlil")}
+      <h3 class="sec">Doa</h3>${rec("aInni")}${rec("walidain")}${rec("sapuJagat")}${rec("penutup")}
+      <p class="note">Raise your hands for doa and end by wiping your face. You may also make doa in your own words, in any language.</p>`);
+    const drawTap = () => {
+      const ph = phase();
+      $("#tap").innerHTML = ph ? `<span class="ar" lang="ar" dir="rtl">${R[ph[0]].ar}</span><span class="trs">${R[ph[0]].tr}</span><b>${ph[1]}</b><small>of ${ph[2]} · total ${c}/100</small>` : `<b>✓</b><small>100 complete. Masya-Allah!</small>`;
+    };
+    $("#tap").onclick = () => { if (phase()) { c++; if (navigator.vibrate) navigator.vibrate(10); } drawTap(); };
+    $("#reset").onclick = () => { c = 0; drawTap(); };
+    drawTap();
+  }
+
+  function jumaat() {
+    let role = "makmum";
+    app.innerHTML = page("Solat Jumaat", "Two rakaat in congregation on Friday, in place of Zohor.", `
+      <div class="card"><h3>Who must attend</h3><p>Every adult (baligh), sane Muslim man who is a resident, healthy and not travelling. Women, children and travellers are not obliged; if they attend, their Jumaat replaces Zohor.</p></div>
+      <div class="card"><h3>Good things to do (sunat)</h3><ul class="list">
+        <li>Mandi sunat Jumaat (a full bath) before going.</li><li>Wear clean clothes and perfume (men), trim nails.</li>
+        <li>Go early, pray Tahiyyatul Masjid when you arrive.</li><li>Read Surah Al-Kahf and send lots of selawat on the Prophet ﷺ.</li>
+        <li>Listen to the khutbah quietly – no talking or playing with your phone.</li></ul></div>
+      ${rec({ t: "Niat mandi sunat Jumaat", ar: "نَوَيْتُ الْغُسْلَ لِيَوْمِ الْجُمُعَةِ سُنَّةً لِلَّهِ تَعَالَى", tr: "Nawaitul ghusla li yaumil jum'ati sunnatan lillahi ta'ala", en: "I intend to take the bath for Friday, as a sunat, for Allah Ta'ala." }, { tag: "Sunat" })}
+      <div class="card"><h3>What happens, in order</h3><ol class="list">
+        <li>The azan is called and the imam (khatib) gives <b>two khutbah</b>, sitting briefly between them.</li>
+        <li>The iqamah is called. Stand in rows behind the imam.</li>
+        <li>Make the niat below and follow the imam for <b>2 rakaat</b>, read aloud – just like Subuh, but without Qunut.</li>
+        <li>Missed Jumaat? Pray <b>Zohor (4 rakaat)</b> instead. If you join the imam before the ruku' of the 2nd rakaat, you have caught Jumaat: add one rakaat after the imam's salam.</li></ol></div>
+      <div class="ctrl"><div><label>I am praying</label>${seg("role", [["makmum", "Behind the imam"], ["imam", "As imam"]], role)}</div></div>
+      <div id="jn"></div>`);
+    const draw = () => { $("#jn").innerHTML = rec(niatFardhu(byId("jumaat"), role), { tag: "Rukun" }); app.querySelectorAll('[data-seg="role"] button').forEach(b => b.setAttribute("aria-pressed", b.dataset.v === role)); };
+    bindSeg(app, "role", v => { role = v; draw(); });
+    draw();
+  }
+
+  function azan() {
+    const line = (l, withReply) => `<div class="line"><div class="lx">${l.x > 1 ? `<span class="tag rep">×${l.x}</span>` : ""}${l.subuh ? `<span class="tag opt">Subuh only</span>` : ""}</div>
+      <p class="ar" lang="ar" dir="rtl">${l.ar}</p><p class="tr">${l.tr}</p><p class="en">${l.en}</p>
+      ${withReply ? `<p class="reply">↩ You reply: ${l.reply === "same" ? "<i>the same words</i>" : `<b>${R[l.reply].tr}</b> <span class="en">– ${R[l.reply].en}</span>`}</p>` : ""}</div>`;
+    app.innerHTML = page("Azan & Iqamah", "The azan calls people to prayer; the iqamah is called just before the prayer starts.", `
+      <div class="card"><h3>Azan</h3>${AZAN.map(l => line(l, true)).join("")}</div>
+      ${rec("hauqalah")}${rec("sadaqta")}${rec("doaAzan", { tag: "Sunat" })}
+      <div class="card"><h3>Iqamah</h3><p class="note">In the Shafi'i school, most lines are said once.</p>${IQAMAH.map(l => line(l, !!l.reply)).join("")}</div>
+      ${rec("aqamaha")}
+      <div class="card"><h3>Good to know</h3><ul class="list"><li>Listen quietly and repeat after the muazzin.</li><li>Between the azan and iqamah is a time when doa is accepted.</li><li>When praying alone, you may say the iqamah yourself (sunat).</li></ul></div>`, true);
+  }
+
+  function sunat() {
+    app.innerHTML = page("Solat Sunat", "Extra (voluntary) prayers. Most are 2 rakaat, prayed just like Subuh without Qunut, quietly, ending with salam.", `
+      <div class="card"><h3>How to perform</h3><ol class="list"><li>Make the niat for the sunat prayer you want (below).</li><li>Pray 2 rakaat like Subuh: Al-Fatihah + a short surah in each rakaat, then the final tahiyyat and salam.</li><li>For more rakaat (Dhuha, Tahajjud, Tarawih), repeat in sets of 2.</li><li>Pray it at its time; many have a doa to read after salam.</li></ol></div>
+      ${SUNAT.map(s => rec({ t: s.name, ar: `أُصَلِّي ${s.ar} لِلَّهِ تَعَالَى`, tr: `Usolli ${s.tr} lillahi ta'ala`, en: `I intend to pray ${s.en}, for Allah Ta'ala.`, note: s.when })).join("")}
+      <p class="note">For Tarawih and Hari Raya prayed behind an imam, add \"ma'muman\" (مَأْمُومًا) before \"lillahi ta'ala\".</p>`, true);
+  }
+
+  function jenazah() {
+    let g = "m", mak = false;
+    const draw = () => {
+      const ar = `أُصَلِّي عَلَى ${g === "m" ? "هَٰذَا الْمَيِّتِ" : "هَٰذِهِ الْمَيِّتَةِ"} أَرْبَعَ تَكْبِيرَاتٍ فَرْضَ كِفَايَةٍ${mak ? " مَأْمُومًا" : ""} لِلَّهِ تَعَالَى`;
+      const tr = `Usolli 'ala ${g === "m" ? "hazal mayyiti" : "hazihil mayyitati"} arba'a takbiratin fardha kifayatin${mak ? " ma'muman" : ""} lillahi ta'ala`;
+      const en = `I intend to pray over this deceased ${g === "m" ? "man" : "woman"}, four takbir, as a communal obligation (fardhu kifayah)${mak ? ", following the imam" : ""}, for Allah Ta'ala.`;
+      $("#jz").innerHTML = `
+        <ol class="steps">
+          <li class="step"><div class="num">1</div><div class="body"><h3>Stand, make niat & 1st takbir ${tagHtml("Rukun")}</h3><p class="note">Raise your hands and say \"Allahu akbar\" with the niat. Then read Al-Fatihah.</p>${rec({ t: "Niat solat jenazah", ar, tr, en })}${rec("fatihah")}</div></li>
+          <li class="step"><div class="num">2</div><div class="body"><h3>2nd takbir → Selawat ${tagHtml("Rukun")}</h3>${rec("selawatIbrahim")}</div></li>
+          <li class="step"><div class="num">3</div><div class="body"><h3>3rd takbir → Doa for the deceased ${tagHtml("Rukun")}</h3>${rec(g === "m" ? "jenazah3m" : "jenazah3f")}</div></li>
+          <li class="step"><div class="num">4</div><div class="body"><h3>4th takbir → Doa ${tagHtml("Sunat")}</h3>${rec(g === "m" ? "jenazah4m" : "jenazah4f")}</div></li>
+          <li class="step"><div class="num">5</div><div class="body"><h3>Salam ${tagHtml("Rukun")}</h3>${rec("salam")}</div></li>
+        </ol>`;
+      app.querySelectorAll("[data-seg] button").forEach(b => b.setAttribute("aria-pressed", b.dataset.v === ({ g, r: mak ? "k" : "s" })[b.parentNode.dataset.seg]));
+    };
+    app.innerHTML = page("Solat Jenazah", "The funeral prayer is a communal obligation (fardhu kifayah). It is prayed standing the whole time: 4 takbir, no ruku', no sujud, no azan or iqamah.", `
+      <div class="ctrl"><div><label>The deceased is</label>${seg("g", [["m", "Male"], ["f", "Female"]], g)}</div>
+      <div><label>I am praying</label>${seg("r", [["s", "Alone / as imam"], ["k", "Behind an imam"]], "s")}</div></div>
+      <div id="jz"></div>
+      <div class="card"><h3>Good to know</h3><ul class="list"><li>Raise your hands at each takbir (sunat).</li><li>The imam stands level with the head of a male deceased, and the middle of a female deceased.</li><li>The more people who pray, the better – try to make at least 3 rows.</li></ul></div>`, true);
+    bindSeg(app, "g", v => { g = v; draw(); });
+    bindSeg(app, "r", v => { mak = v === "k"; draw(); });
+    draw();
+  }
+
+  function jamak() {
+    let pair = "zohor", type = "taqdim", qasar = true;
+    const draw = () => {
+      const [a, b] = pair === "zohor" ? [byId("zohor"), byId("asar")] : [byId("maghrib"), byId("isyak")];
+      const none = type === "none";
+      const where = type === "taqdim" ? `both in <b>${a.name}</b> time` : type === "takhir" ? `both in <b>${b.name}</b> time` : "each in its own time";
+      $("#jq").innerHTML = (none && !qasar) ? `<p class="note">Choose qasar or a type of jamak to see the niat.</p>` :
+        `<p class="note">Pray <b>${a.name}</b> first, then <b>${b.name}</b>, ${where}.</p>` + rec(niatJamak(a, b, type, qasar)) + rec(niatJamak(b, a, type, qasar)) +
+        (pair === "maghrib" && qasar ? `<p class="note">Maghrib is never shortened – it stays 3 rakaat. Only Isyak becomes 2.</p>` : "");
+      app.querySelectorAll("[data-seg] button").forEach(btn => btn.setAttribute("aria-pressed", btn.dataset.v === ({ p: pair, t: type, q: qasar ? "y" : "n" })[btn.parentNode.dataset.seg]));
+    };
+    app.innerHTML = page("Jamak & Qasar", "Allah makes prayer easier for travellers.", `
+      <div class="card"><h3>What they mean</h3><ul class="list">
+        <li><b>Qasar</b> – shortening a 4-rakaat prayer (Zohor, Asar, Isyak) to 2 rakaat.</li>
+        <li><b>Jamak</b> – combining two prayers in one time: Zohor with Asar, or Maghrib with Isyak.</li>
+        <li><b>Jamak taqdim</b> – early: both in the time of the first prayer. <b>Jamak takhir</b> – late: both in the time of the second prayer.</li>
+        <li>Subuh can never be combined or shortened. Maghrib can be combined but never shortened.</li></ul></div>
+      <div class="card"><h3>Conditions (Shafi'i)</h3><ul class="list">
+        <li>The journey is at least 2 marhalah – about 81 km (one way) – and not for a sinful purpose.</li>
+        <li>You may start once you have left your town or village.</li>
+        <li>Qasar ends if you plan to stay 4 full days or more at your destination (not counting the days you arrive and leave).</li>
+        <li>Behind an imam who prays the full 4 rakaat, you must pray 4 too.</li>
+        <li><b>Taqdim:</b> pray the first prayer first, intend jamak during it, and start the second straight after.</li>
+        <li><b>Takhir:</b> intend to delay while the first prayer's time is still in.</li></ul></div>
+      <h3 class="sec">Make your niat</h3>
+      <div class="ctrl"><div><label>Prayers</label>${seg("p", [["zohor", "Zohor + Asar"], ["maghrib", "Maghrib + Isyak"]], pair)}</div>
+      <div><label>Jamak</label>${seg("t", [["taqdim", "Taqdim (early)"], ["takhir", "Takhir (late)"], ["none", "No jamak"]], type)}</div>
+      <div><label>Qasar (shorten)</label>${seg("q", [["y", "Yes"], ["n", "No"]], "y")}</div></div>
+      <div id="jq"></div>
+      <p class="note">Rules differ slightly between authorities. Check with your local religious authority (e.g. JAKIM, MUIS) if unsure.</p>`, true);
+    bindSeg(app, "p", v => { pair = v; draw(); });
+    bindSeg(app, "t", v => { type = v; draw(); });
+    bindSeg(app, "q", v => { qasar = v === "y"; draw(); });
+    draw();
+  }
+
+  /* ---------- router ---------- */
+  const ROUTES = { "": home, basics, wudhu, niat, solat, bacaan, doa, jumaat, azan, sunat, jenazah, jamak };
+  let keyNav = null;
+  function route() {
+    keyNav = null;
+    const id = (location.hash.replace(/^#\/?/, "").split(/[/?]/)[0]) || "";
+    (ROUTES[id] || home)();
+    window.scrollTo(0, 0);
+    document.title = id && ROUTES[id] ? `${$(".ptitle")?.textContent.replace("Optional", "").trim()} · Solat` : "Solat – learn to pray";
+  }
+  document.addEventListener("keydown", e => keyNav && keyNav(e));
+  window.addEventListener("hashchange", route);
+  applySettings();
+  route();
+})();
